@@ -27,6 +27,13 @@
     python browser_bridge.py send highlight '{"selector":"h1"}'
     python browser_bridge.py send key  '{"key":"Enter"}'
     python browser_bridge.py send scroll '{"y":800}'
+
+重要限制
+--------
+命令只能送达**处于前台**的标签页。Chromium 会冻结/节流后台标签页的定时器与网络轮询，
+实测（Edge，75s 采样）后台标签页轮询次数为 0。所以：**要操作哪个页面，就把那个标签页切到最前。**
+
+排查用：`BRIDGE_DEBUG=1 python browser_bridge.py serve` 会打印每次轮询与回执。
 """
 
 import argparse
@@ -46,6 +53,14 @@ POLL_HOLD = 25           # 长轮询单次挂起秒数
 DEFAULT_TIMEOUT = 30     # CLI 等待浏览器回执的秒数
 HERE = os.path.dirname(os.path.abspath(__file__))
 USERSCRIPT = os.path.join(HERE, "browser_bridge.user.js")
+
+# 设 BRIDGE_DEBUG=1 可打印每次轮询/回执，用于排查"标签页在线但收不到命令"
+DEBUG = os.environ.get("BRIDGE_DEBUG") == "1"
+
+
+def dlog(*parts):
+    if DEBUG:
+        print("[dbg]", *parts, flush=True)
 
 
 class Hub:
@@ -72,13 +87,19 @@ class Hub:
             self.results[cid] = [ev, None]
             if tab and tab in self.queues:
                 self.queues[tab].append(item)
+                dlog("submit id=%s → 定向队列 %s" % (cid, tab[:16]))
             else:
                 self.broadcast.append(item)
+                dlog("submit id=%s → 广播队列（在线标签页 %d 个）" % (cid, len(self.tabs)))
         if not ev.wait(timeout):
             with self.lock:
                 self.results.pop(cid, None)
-            return {"ok": False, "error": "浏览器未在 %ss 内回执（脚本没装？页面没开？端口被占？）" % timeout,
-                    "hint": "在目标页面打开 DevTools 控制台看是否有 [bridge] 日志"}
+            dlog("submit id=%s 等待回执超时" % cid)
+            return {"ok": False,
+                    "error": "浏览器未在 %ss 内回执" % timeout,
+                    "hint": "① 命令只送达**前台**标签页——浏览器会冻结后台标签页的轮询，请把目标页切到最前；"
+                            "② 该页面需刷新过一次（脚本仅在页面加载时挂载）；"
+                            "③ 服务端加 BRIDGE_DEBUG=1 重启可看轮询详情"}
         with self.lock:
             payload = self.results.pop(cid, [None, None])[1]
         return payload or {"ok": False, "error": "空回执"}
@@ -108,10 +129,15 @@ class Hub:
                 if tab_id not in self.queues:
                     self.queues[tab_id] = deque()
                 if self.broadcast:
-                    return self.broadcast.popleft()
+                    item = self.broadcast.popleft()
+                    dlog("poll", tab_id[:16], "→ 取到广播命令", item.get("cmd"), item.get("id"))
+                    return item
                 if self.queues[tab_id]:
-                    return self.queues[tab_id].popleft()
+                    item = self.queues[tab_id].popleft()
+                    dlog("poll", tab_id[:16], "→ 取到定向命令", item.get("cmd"), item.get("id"))
+                    return item
             if time.time() >= deadline:
+                dlog("poll", tab_id[:16], "→ 挂起 %ss 超时，无命令" % hold)
                 return None
             time.sleep(0.12)
 
@@ -228,6 +254,7 @@ ol{{padding-left:22px}}li{{margin:4px 0}}
                         k, v = kv.split("=", 1)
                         q[k] = urllib.parse.unquote_plus(v)
             tab = q.get("tab") or "default"
+            dlog("/poll 到达 tab=%s url=%s" % (tab[:16], (q.get("url") or "")[:60]))
             cmd = HUB.take_command(tab, q.get("url"), q.get("title"))
             return self._json({"ok": True, "cmd": cmd})
         if path == "/health":
@@ -238,9 +265,11 @@ ol{{padding-left:22px}}li{{margin:4px 0}}
         path = self.path.split("?")[0]
         data = self._body()
         if path == "/result":
+            dlog("/result 到达 id=%s ok=%s" % (data.get("id"), data.get("ok")))
             HUB.put_result(data.get("id"), data)
             return self._json({"ok": True})
         if path == "/send":
+            dlog("/send 请求 cmd=%s tab=%s" % (data.get("cmd"), (data.get("tab") or "-")[:16]))
             r = HUB.submit(data.get("cmd"), data.get("args"),
                            tab=data.get("tab"), timeout=int(data.get("timeout") or DEFAULT_TIMEOUT))
             return self._json(r)
@@ -284,6 +313,13 @@ def call(port, path, payload=None, timeout=90):
         return json.loads(r.read().decode("utf-8"))
 
 
+def _fail_connect(exc):
+    """连不上服务是用户最常见的误操作（忘了 serve），给一句人话而不是异常栈"""
+    print(json.dumps({"ok": False, "error": "连不上桥服务: %s" % exc,
+                      "hint": "先运行 python browser_bridge.py serve"}, ensure_ascii=False))
+    sys.exit(2)
+
+
 def main():
     ap = argparse.ArgumentParser(description="浏览器控制桥")
     sub = ap.add_subparsers(dest="mode")
@@ -291,7 +327,8 @@ def main():
     p_serve = sub.add_parser("serve", help="启动服务")
     p_serve.add_argument("--port", type=int, default=DEFAULT_PORT)
 
-    sub.add_parser("tabs", help="列出已连接的标签页")
+    p_tabs = sub.add_parser("tabs", help="列出已连接的标签页")
+    p_tabs.add_argument("--port", type=int, default=DEFAULT_PORT)
 
     p_send = sub.add_parser("send", help="发送指令到浏览器")
     p_send.add_argument("cmd")
@@ -307,8 +344,12 @@ def main():
         return
 
     if a.mode == "tabs":
-        print(json.dumps(call(DEFAULT_PORT, "/tabs"), ensure_ascii=False, indent=2))
-        return
+        try:
+            res = call(a.port, "/tabs")
+        except urllib.error.URLError as e:
+            _fail_connect(e)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        sys.exit(0 if res.get("ok") else 1)
 
     if a.mode == "send":
         try:
@@ -319,9 +360,7 @@ def main():
             res = call(a.port, "/send", {"cmd": a.cmd, "args": args,
                                          "tab": a.tab, "timeout": a.timeout})
         except urllib.error.URLError as e:
-            print(json.dumps({"ok": False, "error": "连不上桥服务: %s" % e,
-                              "hint": "先运行 python browser_bridge.py serve"}, ensure_ascii=False))
-            sys.exit(2)
+            _fail_connect(e)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if res.get("ok") else 1)
 

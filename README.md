@@ -96,6 +96,24 @@ python scripts/browser_bridge.py send off                                       
 
 多标签页时用 `--tab <id>` 指定目标。
 
+## ⚠️ 重要限制：命令只能送达前台标签页
+
+**Chromium 会冻结 / 节流后台标签页**（Edge 的「睡眠标签页」、效率模式会加剧这一点），后台页面的轮询会完全停止。
+
+实测数据（Edge，真实浏览器，75 秒采样）：前台标签页轮询 6 次、连续无间隔；同时打开的另外 3 个后台标签页轮询 **0 次**。
+
+所以使用规则很简单：
+
+> **要操作哪个页面，就把那个标签页切到最前。**
+
+如果命令超时且 `tabs` 里能看到目标页，几乎一定是它不在前台——切过去，命令会自动补送（命令在服务端队列里等着，不会丢）。
+
+排查用：
+
+```bash
+BRIDGE_DEBUG=1 python scripts/browser_bridge.py serve     # 打印每次轮询与回执
+```
+
 ## 设计取舍
 
 | 选择 | 原因 |
@@ -122,7 +140,8 @@ python scripts/browser_bridge.py send off                                       
 | `tabs` 空表 | 脚本没装 / 装了但**没刷新页面** / 开发人员模式没开 |
 | 徽标是**红色**「断开」 | 脚本在跑但连不上服务 → 服务没启动，或 `BRIDGE_PORT` 与 `serve --port` 不一致 |
 | 徽标**完全没有** | 脚本没执行：检查油猴里脚本是否启用、`@match` 是否覆盖当前站点 |
-| `send` 报「浏览器未在 Ns 内回执」 | 没有标签页接入，或该页面被 `off` 关过（刷新恢复） |
+| `send` 报「浏览器未在 Ns 内回执」 | **目标标签页不在前台**（最常见）；或该页面被 `off` 关过（刷新恢复） |
+| 想确认脚本真装进油猴了 | 在扩展存储里搜脚本名：`Edge/User Data/Default/Local Extension Settings/iikmkjmpaadaobahmlepeloendndfphd/` |
 
 ## 作为 AI 技能使用
 
