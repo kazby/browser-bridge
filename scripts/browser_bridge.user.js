@@ -2,8 +2,8 @@
 // @name         浏览器控制桥 · 前端
 // @namespace    local.browser.bridge
 // @version      1.0.1
-// @updateURL    https://raw.githubusercontent.com/kazby/browser-bridge/main/scripts/browser_bridge.user.js
-// @downloadURL  https://raw.githubusercontent.com/kazby/browser-bridge/main/scripts/browser_bridge.user.js
+// @updateURL    http://127.0.0.1:8791/install.user.js
+// @downloadURL  http://127.0.0.1:8791/install.user.js
 // @description  让本地 AI/命令行能够操作你当前浏览器里打开的页面（读取 DOM、点击、输入、跳转、执行 JS）。配合 browser_bridge.py 使用。
 // @author       WorkBuddy
 // @match        *://*/*
