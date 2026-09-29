@@ -63,6 +63,9 @@ def dlog(*parts):
         print("[dbg]", *parts, flush=True)
 
 
+STALE_AFTER = 90   # 秒：标签页超过这么久没轮询，视为已关闭并回收
+
+
 class Hub:
     """服务器共享状态：命令队列 / 待回收执 / 在线标签页"""
 
@@ -141,7 +144,27 @@ class Hub:
                 return None
             time.sleep(0.12)
 
+    def reap(self, stale_after=None):
+        """回收"僵尸标签页"：已关闭、但服务端还留着记录的页面。
+
+        标签页关闭后不会再轮询，可 self.tabs 里的记录还挂着（idle_s 一直涨），
+        于是 tabs / 状态面板会显示"已关闭的页面还开着"。超过阈值即回收，
+        连带该 tab 的待发队列一起丢弃——命令本就只保证送达在线的页面。
+        """
+        limit = STALE_AFTER if stale_after is None else stale_after
+        now = time.time()
+        with self.lock:
+            stale = [k for k, v in self.tabs.items()
+                     if now - v.get("seen", now) > limit]
+            for k in stale:
+                self.tabs.pop(k, None)
+                self.queues.pop(k, None)
+        if stale:
+            dlog("reap: 回收僵尸标签页 %s" % ", ".join(k[:12] for k in stale))
+        return stale
+
     def snapshot(self):
+        self.reap()
         now = time.time()
         with self.lock:
             return [{"tab": k, "url": v.get("url"), "title": v.get("title"),
