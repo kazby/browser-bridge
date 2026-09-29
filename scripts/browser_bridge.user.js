@@ -278,104 +278,6 @@
     }
   };
 
-  /* ================= 站点自动注入 ================= */
-  /*
-   * 页面加载 / SPA 路由变化时，自动把辅助脚本注入到匹配的站点。
-   * 用页面 window 的 eval 执行，语义等同手动下发 eval 指令，
-   * 免去「每次开页面都要重新注入」的麻烦。
-   *
-   * 新增站点：往 AUTO_INJECT 里加一条即可
-   *   id      规则名（日志用）
-   *   flag    页面上的版本标记变量名，用于幂等判断
-   *   version 版本号；页面上的 flag 与之相等时跳过注入
-   *   match   () => boolean，判断当前页面是否需要注入
-   *   code    注入的脚本源码（在页面上下文执行）
-   */
-  const AUTO_INJECT = [
-    {
-      id: 'labsafe-video-autonext',
-      flag: '__AUTONEXT__',
-      version: '1.2',
-      match: () => location.host === 'labsafe.shiep.edu.cn' &&
-                    location.hash.indexOf('/course/videoPlay') > -1,
-      code: `
-(function(){
-  function findVP(){
-    var a=document.querySelector("#app");
-    if(!a||!a.__vue__)return null;
-    var f=null;
-    (function w(v,d){
-      if(!v||f||d>16)return;
-      var s=v.$data;
-      if(s&&s.hearBeatForm!==undefined&&s.menu!==undefined){f=v;return}
-      var cs=v.$children||[];
-      for(var i=0;i<cs.length;i++)w(cs[i],d+1);
-    })(a.__vue__,0);
-    return f;
-  }
-  function flat(m){
-    var o=[];
-    (function w(ns){
-      for(var i=0;i<ns.length;i++){
-        var n=ns[i];
-        n.children&&n.children.length?w(n.children):o.push(n);
-      }
-    })(m);
-    return o;
-  }
-  window.__ATL=window.__ATL||[];
-  window.__ATDN=window.__ATDN||{};
-  if(window.__ATD)clearInterval(window.__ATD);
-  if(window.__ATB)clearInterval(window.__ATB);
-  /* 1s：把心跳上报的 id 拉平为当前小节 id（站点 bug：切节后不更新） */
-  window.__ATD=setInterval(function(){
-    try{
-      var vp=findVP();if(!vp||!vp.$data)return;
-      var s=vp.$data;
-      if(s.hearBeatForm&&s.id&&s.hearBeatForm.id!==s.id)s.hearBeatForm.id=s.id;
-    }catch(e){}
-  },1000);
-  /* 2s：视频播完自动切下一节并继续播放 */
-  window.__ATB=setInterval(function(){
-    try{
-      var vp=findVP();if(!vp||window.__ATBZ)return;
-      var v=document.querySelector("video");if(!v)return;
-      if(!(v.ended||vp.$data.isEnd))return;
-      var cur=vp.$data.id;
-      if(window.__ATDN[cur])return;
-      var f=flat(vp.$data.menu);var j=-1;
-      for(var k=0;k<f.length;k++)if(f[k].id===cur)j=k;
-      var nx=f[j+1];
-      window.__ATDN[cur]=1;
-      if(!nx)return;
-      window.__ATBZ=1;
-      window.__ATL.push(vp.$data.info.title+" => "+nx.name);
-      vp.selectOk(nx);
-      setTimeout(function(){
-        var nv=document.querySelector("video");
-        if(nv){try{nv.play()}catch(e){}}
-        window.__ATBZ=0;
-      },3000);
-    }catch(e){window.__ATL.push("ERR:"+e.message)}
-  },2000);
-})();`
-    }
-  ];
-
-  function runAutoInject() {
-    for (const rule of AUTO_INJECT) {
-      try {
-        if (!rule.match()) continue;
-        if (W[rule.flag] === rule.version) continue;   // 已注入且版本一致
-        W[rule.flag] = rule.version;
-        (0, W.eval).call(W, rule.code);
-        console.log('[bridge] 已自动注入:', rule.id, rule.version);
-      } catch (e) {
-        console.log('[bridge] 自动注入失败:', rule.id, String(e && e.message || e));
-      }
-    }
-  }
-
   /* ================= 主循环 ================= */
   let running = true;
   let consecutiveErrors = 0;
@@ -414,10 +316,5 @@
 
   request('/health', null).catch(() => {});       // 探活，顺便让徽标早点出现
   console.log('[bridge] 已启动，标签页 ID =', TAB_ID, '｜服务地址', BASE);
-
-  runAutoInject();                                  // 页面加载即尝试自动注入
-  W.addEventListener('hashchange', runAutoInject);  // SPA hash 路由切换后补一次
-  setTimeout(runAutoInject, 2500);                  // 组件懒渲染兜底
-
   loop();
 })();
